@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Professional P2P Group Voice Chat</title>
+    <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #ffffff; color: #000000; min-height: 100vh; }
+        .group-id-bar { position: fixed; top: 0; left: 0; right: 0; background-color: #000000; color: #ffffff; padding: 10px; display: none; align-items: center; justify-content: center; gap: 15px; z-index: 1000; font-size: 0.9rem; font-weight: 500; }
+        .group-id-bar.active { display: flex; }
+        .group-id-text { font-family: 'Courier New', monospace; font-weight: 700; letter-spacing: 0.5px; }
+        .copy-btn { background-color: #ffffff; color: #000000; border: none; padding: 6px 18px; border-radius: 4px; cursor: pointer; font-weight: 600; transition: all 0.2s ease; font-size: 0.85rem; }
+        .copy-btn:hover { background-color: #cccccc; transform: scale(1.05); }
+        .container { max-width: 1200px; margin: 0 auto; padding: 20px; padding-top: 60px; }
+        .section { background-color: #f8f8f8; border: 1px solid #dddddd; border-radius: 12px; padding: 30px; margin-bottom: 20px; }
+        h2 { margin-bottom: 20px; font-size: 1.3rem; font-weight: 700; }
+        button { padding: 12px 30px; font-size: 1rem; font-weight: 600; border: 2px solid #000000; border-radius: 8px; cursor: pointer; background-color: #ffffff; color: #000000; transition: all 0.3s ease; margin: 5px; }
+        button:hover:not(:disabled) { background-color: #000000; color: #ffffff; transform: translateY(-2px); box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2); }
+        button:active:not(:disabled) { transform: translateY(0); }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        input[type="text"], select { width: 100%; padding: 12px; border: 2px solid #000000; border-radius: 8px; font-size: 1rem; background-color: #ffffff; color: #000000; margin: 5px 0; }
+        .hidden { display: none !important; }
+        .participants-list { background-color: #ffffff; border: 1px solid #dddddd; border-radius: 8px; padding: 15px; max-height: 400px; overflow-y: auto; margin-bottom: 20px; }
+        .participant-item { display: flex; align-items: center; justify-content: space-between; padding: 12px; border-bottom: 1px solid #eeeeee; position: relative; }
+        .participant-item:last-child { border-bottom: none; }
+        .participant-controls { display: flex; gap: 10px; align-items: center; }
+        .mute-btn { padding: 8px 20px; min-width: auto; font-size: 0.9rem; user-select: none; position: relative; }
+        .effects-menu { position: fixed; background-color: #ffffff; border: 2px solid #000000; border-radius: 8px; padding: 10px; display: none; grid-template-columns: repeat(3, 80px); gap: 8px; z-index: 1500; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3); }
+        .effects-menu.active { display: grid; }
+        .effect-btn { padding: 8px 4px; font-size: 0.7rem; border: 1px solid #000000; border-radius: 4px; cursor: pointer; background-color: #ffffff; transition: all 0.2s ease; text-align: center; }
+        .effect-btn:hover { background-color: #000000; color: #ffffff; }
+        .effect-btn.active { background-color: #000000; color: #ffffff; font-weight: 700; }
+        .quality-select { width: auto; padding: 5px 10px; font-size: 0.85rem; margin: 0; border-width: 1px; }
+    </style>
+</head>
+<body>
+    <div class="group-id-bar" id="groupIdBar">
+        <span>Group ID:</span>
+        <span class="group-id-text" id="groupIdText"></span>
+        <button class="copy-btn" id="copyGroupIdBtn">Copy</button>
+    </div>
+
+    <div class="container">
+        <div id="initialScreen" class="section">
+            <button id="createGroupBtn">Create New Group</button>
+            <div style="margin: 20px 0; text-align: center;">OR</div>
+            <input type="text" id="joinRoomId" placeholder="Enter Group ID to Join">
+            <button id="joinGroupBtn">Join Group</button>
+        </div>
+
+        <div id="groupScreen" class="section hidden">
+            <h2>Participants</h2>
+            <div class="participants-list" id="participantsList"></div>
+            <button id="leaveGroupBtn" class="danger">Leave Group</button>
+        </div>
+    </div>
+
+    <script>
+        class P2PGroupVoiceChat {
+            constructor() {
+                this.roomId = null;
+                this.peerId = 'peer-' + Math.random().toString(36).substr(2, 9);
+                this.localStream = null;
+                this.processedStream = null;
+                this.peerConnections = new Map();
+                this.participants = new Map();
+                this.audioQuality = 'medium';
+                this.voiceEffects = {
+                    normal: { name: 'Normal' },
+                    deep: { name: 'Deep', pitch: 0.6, speed: 0.8 },
+                    high: { name: 'High', pitch: 1.4, speed: 1.2 },
+                    robot: { name: '🤖 Robot', filter: { type: 'bandpass', frequency: 1000 } },
+                    echo: { name: 'Echo', delay: 0.3, feedback: 0.4 },
+                    huge: { name: 'HUGE', gain: 3, distortion: 20 },
+                    chipmunk: { name: '🐿️ Chipmunk', pitch: 2.0, speed: 1.5 },
+                    monster: { name: '👹 Monster', pitch: 0.4, speed: 0.7, gain: 1.5 },
+                    telephone: { name: '☎️ Phone', filter: { type: 'bandpass', frequency: 2000, Q: 0.5 } },
+                    helium: { name: '🎈 Helium', pitch: 2.2, speed: 1.8 },
+                    slowed: { name: '🐌 Slowed', pitch: 0.8, speed: 0.6 },
+                    distorted: { name: '🎸 Distorted', gain: 2, distortion: 50 },
+                    alien: { name: '👽 Alien', pitch: 1.8, filter: { type: 'highpass', frequency: 300 } },
+                    reverse: { name: 'Reverse', reverse: true },
+                    whisper: { name: '🤫 Whisper', gain: 0.3, filter: { type: 'highpass', frequency: 2000 } }
+                };
+                this.currentEffect = 'normal';
+                this.audioContext = null;
+                this.sourceNode = null;
+                this.effectNodes = {};
+                this.longPressTimer = null;
+                this.longPressTarget = null;
+                this.effectsMenu = null;
+                this.initElements();
+                this.bindEvents();
+                this.initPeerJS();
+            }
+
+            initElements() {
+                this.elements = {
+                    groupIdBar: document.getElementById('groupIdBar'),
+                    groupIdText: document.getElementById('groupIdText'),
+                    copyGroupIdBtn: document.getElementById('copyGroupIdBtn'),
+                    createGroupBtn: document.getElementById('createGroupBtn'),
+                    joinRoomId: document.getElementById('joinRoomId'),
+                    joinGroupBtn: document.getElementById('joinGroupBtn'),
+                    initialScreen: document.getElementById('initialScreen'),
+                    groupScreen: document.getElementById('groupScreen'),
+                    participantsList: document.getElementById('participantsList'),
+                    leaveGroupBtn: document.getElementById('leaveGroupBtn')
+                };
+            }
+
+            bindEvents() {
+                this.elements.createGroupBtn.addEventListener('click', () => this.createGroup());
+                this.elements.copyGroupIdBtn.addEventListener('click', () => this.copyGroupId());
+                this.elements.joinGroupBtn.addEventListener('click', () => this.joinGroup());
+                this.elements.leaveGroupBtn.addEventListener('click', () => this.leaveGroup());
+                document.addEventListener('click', (e) => {
+                    if (this.effectsMenu && !this.effectsMenu.contains(e.target) && !e.target.classList.contains('mute-btn')) {
+                        this.effectsMenu.remove();
+                        this.effectsMenu = null;
+                    }
+                });
+            }
+
+            initPeerJS() {
+                this.peer = new Peer(this.peerId, {
+                    host: '0.peerjs.com',
+                    port: 443,
+                    secure: true,
+                    config: {
+                        iceServers: [
+                            { urls: 'stun:stun.l.google.com:19302' },
+                            { urls: 'stun:stun1.l.google.com:19302' }
+                        ]
+                    }
+                });
+                this.peer.on('open', (id) => { this.peerId = id; });
+                this.peer.on('connection', (conn) => {
+                    conn.on('data', (data) => this.handleIncomingSignal(JSON.parse(data)));
+                });
+                this.peer.on('error', (err) => { alert('Connection error: ' + err); });
+            }
+
+            async createGroup() {
+                this.roomId = 'room-' + Math.random().toString(36).substr(2, 9);
+                this.elements.groupIdText.textContent = this.roomId;
+                this.elements.groupIdBar.classList.add('active');
+                this.elements.initialScreen.classList.add('hidden');
+                this.elements.groupScreen.classList.remove('hidden');
+                try {
+                    await this.getUserMedia();
+                    this.addParticipant(this.peerId, 'You (Host)', true, true);
+                } catch (error) { alert('Error accessing microphone: ' + error.message); }
+            }
+
+            copyGroupId() {
+                navigator.clipboard.writeText(this.roomId).then(() => {
+                    this.elements.copyGroupIdBtn.textContent = 'Copied!';
+                    setTimeout(() => this.elements.copyGroupIdBtn.textContent = 'Copy', 2000);
+                });
+            }
+
+            async joinGroup() {
+                const roomId = this.elements.joinRoomId.value.trim();
+                if (!roomId) return;
+                this.roomId = roomId;
+                this.elements.groupIdText.textContent = this.roomId;
+                this.elements.groupIdBar.classList.add('active');
+                this.elements.initialScreen.classList.add('hidden');
+                this.elements.groupScreen.classList.remove('hidden');
+                try {
+                    await this.getUserMedia();
+                    this.addParticipant(this.peerId, 'You', true, false);
+                    this.broadcastSignal({ type: 'join', from: this.peerId, roomId: this.roomId });
+                } catch (error) { alert('Error accessing microphone: ' + error.message); }
+            }
+
+            async getUserMedia() {
+                const constraints = this.getAudioConstraints();
+                this.localStream = await navigator.mediaDevices.getUserMedia(constraints);
+                this.setupAudioProcessing();
+            }
+
+            setupAudioProcessing() {
+                this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                this.sourceNode = this.audioContext.createMediaStreamSource(this.localStream);
+                this.applyVoiceEffect(this.currentEffect);
+            }
+
+            getAudioConstraints() {
+                const constraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+                switch (this.audioQuality) {
+                    case 'high': constraints.audio.sampleRate = 48000; break;
+                    case 'medium': constraints.audio.sampleRate = 16000; break;
+                    case 'low': constraints.audio.sampleRate = 8000; break;
+                }
+                return constraints;
+            }
+
+            applyVoiceEffect(effectName) {
+                Object.values(this.effectNodes).forEach(node => node.disconnect && node.disconnect());
+                this.effectNodes = {};
+                this.sourceNode.disconnect();
+                let currentNode = this.sourceNode;
+                const effect = this.voiceEffects[effectName];
+                if (!effect || effectName === 'normal') {
+                    this.processedStream = this.localStream;
+                    return;
+                }
+                if (effect.filter) {
+                    const filter = this.audioContext.createBiquadFilter();
+                    filter.type = effect.filter.type;
+                    filter.frequency.value = effect.filter.frequency;
+                    if (effect.filter.Q) filter.Q.value = effect.filter.Q;
+                    currentNode.connect(filter);
+                    this.effectNodes.filter = filter;
+                    currentNode = filter;
+                }
+                if (effect.delay) {
+                    const delay = this.audioContext.createDelay(1);
+                    delay.delayTime.value = effect.delay;
+                    const feedback = this.audioContext.createGain();
+                    feedback.gain.value = effect.feedback || 0.3;
+                    currentNode.connect(delay);
+                    delay.connect(feedback);
+                    feedback.connect(delay);
+                    currentNode.connect(this.audioContext.destination);
+                    delay.connect(this.audioContext.destination);
+                    this.effectNodes.delay = delay;
+                    this.effectNodes.feedback = feedback;
+                }
+                if (effect.gain) {
+                    const gain = this.audioContext.createGain();
+                    gain.gain.value = effect.gain;
+                    currentNode.connect(gain);
+                    this.effectNodes.gain = gain;
+                    currentNode = gain;
+                }
+                if (effect.distortion) {
+                    const waveshaper = this.audioContext.createWaveShaper();
+                    const samples = 44100;
+                    const curve = new Float32Array(samples);
+                    const deg = Math.PI / 180;
+                    for (let i = 0; i < samples; i++) {
+                        const x = (i * 2) / samples - 1;
+                        curve[i] = ((3 + effect.distortion) * x * 20 * deg) / (Math.PI + effect.distortion * Math.abs(x));
+                    }
+                    waveshaper.curve = curve;
+                    waveshaper.oversample = '4x';
+                    currentNode.connect(waveshaper);
+                    this.effectNodes.waveshaper = waveshaper;
+                    currentNode = waveshaper;
+                }
+                const destination = this.audioContext.createMediaStreamDestination();
+                currentNode.connect(destination);
+                this.processedStream = destination.stream;
+            }
+
+            addParticipant(peerId, name, isLocal, isAdmin = false) {
+                this.participants.set(peerId, { id: peerId, name, isLocal, isAdmin, isMuted: false, currentEffect: 'normal' });
+                this.updateParticipantsList();
+            }
+
+            updateParticipantsList() {
+                const list = this.elements.participantsList;
+                list.innerHTML = '';
+                this.participants.forEach(participant => {
+                    const item = document.createElement('div');
+                    item.className = 'participant-item';
+                    const info = document.createElement('div');
+                    info.className = 'participant-info';
+                    const effectText = participant.currentEffect !== 'normal' ? ` (${this.voiceEffects[participant.currentEffect].name})` : '';
+                    info.innerHTML = `<span>${participant.name} ${participant.isAdmin ? '(Admin)' : ''}${effectText}</span>`;
+                    const controls = document.createElement('div');
+                    controls.className = 'participant-controls';
+                    const muteBtn = document.createElement('button');
+                    muteBtn.className = 'mute-btn';
+                    muteBtn.textContent = participant.isMuted ? '🔊 Unmute' : '🔇 Mute';
+                    muteBtn.dataset.peerId = participant.id;
+                    this.addLongPressListener(muteBtn, participant.id);
+                    controls.appendChild(muteBtn);
+                    if (participant.isAdmin && participant.isLocal) {
+                        const qualitySelect = document.createElement('select');
+                        qualitySelect.className = 'quality-select';
+                        qualitySelect.innerHTML = `
+                            <option value="high" ${this.audioQuality === 'high' ? 'selected' : ''}>High Quality</option>
+                            <option value="medium" ${this.audioQuality === 'medium' ? 'selected' : ''}>Medium Quality</option>
+                            <option value="low" ${this.audioQuality === 'low' ? 'selected' : ''}>Low Quality</option>
+                        `;
+                        qualitySelect.onchange = (e) => this.changeRoomAudioQuality(e.target.value);
+                        controls.appendChild(qualitySelect);
+                    }
+                    item.appendChild(info);
+                    item.appendChild(controls);
+                    list.appendChild(item);
+                });
+            }
+
+            addLongPressListener(button, peerId) {
+                const showEffectsMenu = (x, y) => {
+                    this.effectsMenu = document.createElement('div');
+                    this.effectsMenu.className = 'effects-menu active';
+                    this.effectsMenu.style.left = `${x}px`;
+                    this.effectsMenu.style.top = `${y}px`;
+                    const participant = this.participants.get(peerId);
+                    Object.entries(this.voiceEffects).forEach(([key, effect]) => {
+                        const btn = document.createElement('button');
+                        btn.className = 'effect-btn';
+                        btn.textContent = effect.name;
+                        if (key === participant.currentEffect) btn.classList.add('active');
+                        btn.onclick = () => this.selectVoiceEffect(peerId, key);
+                        this.effectsMenu.appendChild(btn);
+                    });
+                    document.body.appendChild(this.effectsMenu);
+                };
+                const startPress = (e) => {
+                    e.preventDefault();
+                    const touch = e.touches ? e.touches[0] : e;
+                    const rect = button.getBoundingClientRect();
+                    this.longPressTimer = setTimeout(() => {
+                        showEffectsMenu(rect.left, rect.top);
+                    }, 500);
+                    button.classList.add('pressing');
+                };
+                const endPress = () => {
+                    clearTimeout(this.longPressTimer);
+                    button.classList.remove('pressing');
+                };
+                button.addEventListener('mousedown', startPress);
+                button.addEventListener('mouseup', endPress);
+                button.addEventListener('mouseleave', endPress);
+                button.addEventListener('touchstart', startPress);
+                button.addEventListener('touchend', endPress);
+                button.addEventListener('touchcancel', endPress);
+                button.addEventListener('contextmenu', (e) => e.preventDefault());
+            }
+
+            selectVoiceEffect(peerId, effectName) {
+                if (this.effectsMenu) {
+                    this.effectsMenu.remove();
+                    this.effectsMenu = null;
+                }
+                const participant = this.participants.get(peerId);
+                if (!participant || !participant.isLocal) return;
+                this.currentEffect = effectName;
+                participant.currentEffect = effectName;
+                this.applyVoiceEffect(effectName);
+                this.updateParticipantsList();
+                this.updateAllPeerConnections();
+            }
+
+            async updateAllPeerConnections() {
+                const streamToSend = this.processedStream || this.localStream;
+                if (!streamToSend) return;
+                this.peerConnections.forEach(pc => {
+                    const senders = pc.getSenders();
+                    senders.forEach(sender => {
+                        if (sender.track.kind === 'audio') {
+                            sender.replaceTrack(streamToSend.getAudioTracks()[0]);
+                        }
+                    });
+                });
+            }
+
+            toggleParticipantMute(peerId) {
+                const participant = this.participants.get(peerId);
+                if (!participant || !participant.isLocal || !this.localStream) return;
+                const audioTrack = this.localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    audioTrack.enabled = !audioTrack.enabled;
+                    participant.isMuted = !audioTrack.enabled;
+                    this.updateParticipantsList();
+                }
+            }
+
+            async changeRoomAudioQuality(quality) {
+                this.audioQuality = quality;
+                this.broadcastSignal({ type: 'quality-change', from: this.peerId, roomId: this.roomId, quality });
+                await this.updateAudioConstraints();
+            }
+
+            async updateAudioConstraints() {
+                if (!this.localStream) return;
+                const audioTrack = this.localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    const constraints = this.getAudioConstraints();
+                    await audioTrack.applyConstraints(constraints.audio);
+                }
+            }
+
+            getAudioConstraints() {
+                const constraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
+                switch (this.audioQuality) {
+                    case 'high': constraints.audio.sampleRate = 48000; break;
+                    case 'medium': constraints.audio.sampleRate = 16000; break;
+                    case 'low': constraints.audio.sampleRate = 8000; break;
+                }
+                return constraints;
+            }
+
+            broadcastSignal(signal) {
+                const data = JSON.stringify({ ...signal, timestamp: Date.now() });
+                this.participants.forEach(participant => {
+                    if (participant.isLocal) return;
+                    const conn = this.peer.connect(participant.id);
+                    conn.on('open', () => conn.send(data));
+                });
+            }
+
+            async handleIncomingSignal(signal) {
+                if (!signal.roomId || signal.roomId !== this.roomId) return;
+                if (signal.from === this.peerId) return;
+                if (signal.type === 'join') {
+                    await this.connectToPeer(signal.from);
+                    return;
+                }
+                if (signal.type === 'quality-change') {
+                    this.audioQuality = signal.quality;
+                    await this.updateAudioConstraints();
+                    return;
+                }
+                let pc = this.peerConnections.get(signal.from);
+                if (signal.type === 'offer' && !pc) {
+                    pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+                    const streamToSend = this.processedStream || this.localStream;
+                    streamToSend.getTracks().forEach(track => pc.addTrack(track, streamToSend));
+                    pc.ontrack = (event) => this.handleRemoteStream(signal.from, event.streams[0]);
+                    pc.onicecandidate = (event) => {
+                        if (event.candidate) this.sendSignal(signal.from, { type: 'ice-candidate', candidate: event.candidate, from: this.peerId, to: signal.from, roomId: this.roomId });
+                    };
+                    this.peerConnections.set(signal.from, pc);
+                    this.addParticipant(signal.from, `Peer-${signal.from.substr(-4)}`, false);
+                }
+                if (!pc) return;
+                switch (signal.type) {
+                    case 'offer':
+                        await pc.setRemoteDescription(new RTCSessionDescription(signal.offer));
+                        const answer = await pc.createAnswer();
+                        await pc.setLocalDescription(answer);
+                        this.sendSignal(signal.from, { type: 'answer', answer, from: this.peerId, to: signal.from, roomId: this.roomId });
+                        break;
+                    case 'answer':
+                        await pc.setRemoteDescription(new RTCSessionDescription(signal.answer));
+                        break;
+                    case 'ice-candidate':
+                        if (signal.candidate) await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+                        break;
+                    case 'leave':
+                        this.removeParticipant(signal.from);
+                        break;
+                }
+            }
+
+            async connectToPeer(targetPeerId) {
+                if (this.peerConnections.has(targetPeerId)) return;
+                const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+                const streamToSend = this.processedStream || this.localStream;
+                streamToSend.getTracks().forEach(track => pc.addTrack(track, streamToSend));
+                pc.ontrack = (event) => this.handleRemoteStream(targetPeerId, event.streams[0]);
+                pc.onicecandidate = (event) => {
+                    if (event.candidate) this.sendSignal(targetPeerId, { type: 'ice-candidate', candidate: event.candidate, from: this.peerId, to: targetPeerId, roomId: this.roomId });
+                };
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+                this.sendSignal(targetPeerId, { type: 'offer', offer, from: this.peerId, to: targetPeerId, roomId: this.roomId });
+                this.peerConnections.set(targetPeerId, pc);
+            }
+
+            sendSignal(targetPeerId, signal) {
+                const conn = this.peer.connect(targetPeerId);
+                conn.on('open', () => conn.send(JSON.stringify(signal)));
+            }
+
+            handleRemoteStream(peerId, stream) {
+                this.addParticipant(peerId, `Peer-${peerId.substr(-4)}`, false);
+            }
+
+            removeParticipant(peerId) {
+                this.participants.delete(peerId);
+                const pc = this.peerConnections.get(peerId);
+                if (pc) {
+                    pc.close();
+                    this.peerConnections.delete(peerId);
+                }
+                this.updateParticipantsList();
+            }
+
+            leaveGroup() {
+                this.broadcastSignal({ type: 'leave', from: this.peerId, roomId: this.roomId });
+                this.cleanup();
+                this.elements.groupIdBar.classList.remove('active');
+                this.elements.groupScreen.classList.add('hidden');
+                this.elements.initialScreen.classList.remove('hidden');
+                this.roomId = null;
+            }
+
+            cleanup() {
+                if (this.effectsMenu) {
+                    this.effectsMenu.remove();
+                    this.effectsMenu = null;
+                }
+                if (this.localStream) this.localStream.getTracks().forEach(track => track.stop());
+                if (this.audioContext) this.audioContext.close();
+                this.peerConnections.forEach(pc => pc.close());
+                this.peerConnections.clear();
+                this.participants.clear();
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const app = new P2PGroupVoiceChat();
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                alert('Your browser does not support required audio features');
+            }
+        });
+    </script>
+</body>
+</html>
